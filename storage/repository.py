@@ -51,9 +51,13 @@ class ContentRepository:
 
             # Date range of content
             if len(df_content) > 0:
-                min_date = pd.to_datetime(df_content['published_at']).min()
-                max_date = pd.to_datetime(df_content['published_at']).max()
-                date_range_str = f"{min_date.strftime('%Y-%m-%d')} to {max_date.strftime('%Y-%m-%d')}"
+                date_col = 'file_created_at' if 'file_created_at' in df_content.columns else 'fetched_at'
+                if date_col in df_content.columns:
+                    min_date = pd.to_datetime(df_content[date_col]).min()
+                    max_date = pd.to_datetime(df_content[date_col]).max()
+                    date_range_str = f"{min_date.strftime('%Y-%m-%d')} to {max_date.strftime('%Y-%m-%d')}"
+                else:
+                    date_range_str = "No dates available"
             else:
                 date_range_str = "No content yet"
 
@@ -80,7 +84,9 @@ class ContentRepository:
     def search_content(
         self,
         days: int = 7,
-        category: Optional[str] = None,
+        folder_id: Optional[str] = None,
+        mime_type: Optional[str] = None,
+        owner_email: Optional[str] = None,
         min_clarity: float = 0,
         max_clarity: float = 100,
         search_text: Optional[str] = None,
@@ -100,13 +106,23 @@ class ContentRepository:
             )
 
             # Filter by date
-            cutoff_date = datetime.utcnow() - timedelta(days=days)
-            df['published_at'] = pd.to_datetime(df['published_at'])
-            df = df[df['published_at'] >= cutoff_date]
+            date_col = 'file_created_at' if 'file_created_at' in df.columns else 'fetched_at'
+            if date_col in df.columns:
+                cutoff_date = datetime.utcnow() - timedelta(days=days)
+                df[date_col] = pd.to_datetime(df[date_col])
+                df = df[df[date_col] >= cutoff_date]
 
-            # Filter by category
-            if category and category != "All":
-                df = df[df['category'] == category]
+            # Filter by folder
+            if folder_id:
+                df = df[df['drive_folder_id'] == folder_id]
+
+            # Filter by MIME type
+            if mime_type:
+                df = df[df['mime_type'] == mime_type]
+
+            # Filter by owner
+            if owner_email:
+                df = df[df['owner_email'] == owner_email]
 
             # Filter by clarity score
             if min_clarity > 0 or max_clarity < 100:
@@ -117,23 +133,29 @@ class ContentRepository:
 
             # Filter by search text
             if search_text:
+                file_name_col = 'file_name' if 'file_name' in df.columns else 'title'
                 mask = (
-                    df['title'].str.contains(search_text, case=False, na=False) |
+                    df[file_name_col].str.contains(search_text, case=False, na=False) |
                     df['content_text'].str.contains(search_text, case=False, na=False)
                 )
                 df = df[mask]
 
             # Sort and limit
-            df = df.sort_values('published_at', ascending=False).head(limit)
+            sort_col = date_col if date_col in df.columns else 'fetched_at'
+            df = df.sort_values(sort_col, ascending=False).head(limit)
 
             # Convert to list of dicts
             results = []
             for _, row in df.iterrows():
+                file_name = row.get('file_name', row.get('title', 'Unknown'))
+                date_field = row.get(date_col, row.get('fetched_at', datetime.utcnow()))
                 results.append({
-                    'url': row['url'],
-                    'title': row['title'],
-                    'published_at': row['published_at'],
-                    'category': row.get('category', ''),
+                    'file_id': row.get('file_id', ''),
+                    'file_name': file_name,
+                    'mime_type': row.get('mime_type', ''),
+                    'folder_id': row.get('drive_folder_id', ''),
+                    'date': date_field,
+                    'owner_email': row.get('owner_email', ''),
                     'clarity_score': row.get('overall_score', 0) or 0
                 })
 
@@ -145,14 +167,14 @@ class ContentRepository:
             traceback.print_exc()
             return []
 
-    def get_content_by_url(self, url: str) -> Optional[Dict[str, Any]]:
-        """Get content item by URL"""
+    def get_file_analysis(self, file_id: str) -> Optional[Dict[str, Any]]:
+        """Get file analysis by file ID"""
         try:
             df_content = pd.read_parquet(CONTENT_ITEMS_PATH)
             df_analyses = pd.read_parquet(CLARITY_ANALYSES_PATH)
 
-            # Find content by URL
-            content_row = df_content[df_content['url'] == url]
+            # Find content by file_id
+            content_row = df_content[df_content['file_id'] == file_id]
             if content_row.empty:
                 return None
 
@@ -173,11 +195,14 @@ class ContentRepository:
                 suggestions = []
 
             return {
-                'url': content_row['url'],
-                'title': content_row['title'],
-                'content_text': content_row['content_text'],
-                'published_at': content_row['published_at'],
-                'category': content_row.get('category', ''),
+                'file_id': content_row.get('file_id', ''),
+                'file_name': content_row.get('file_name', 'Unknown'),
+                'content_text': content_row.get('content_text', ''),
+                'mime_type': content_row.get('mime_type', ''),
+                'folder_id': content_row.get('drive_folder_id', ''),
+                'file_created_at': content_row.get('file_created_at', None),
+                'file_modified_at': content_row.get('file_modified_at', None),
+                'owner_email': content_row.get('owner_email', ''),
                 'clarity_score': clarity_score,
                 'readability_score': readability_score,
                 'complexity_score': complexity_score,
@@ -185,7 +210,7 @@ class ContentRepository:
             }
 
         except Exception as e:
-            logger.error(f"Error getting content by URL: {e}")
+            logger.error(f"Error getting file analysis: {e}")
             return None
 
     def get_low_clarity_items(self, threshold: float = 50) -> List[Dict[str, Any]]:
@@ -207,10 +232,11 @@ class ContentRepository:
             results = []
             for _, row in df.iterrows():
                 results.append({
-                    'url': row['url'],
-                    'title': row['title'],
-                    'published_at': row['published_at'],
-                    'category': row.get('category', ''),
+                    'file_id': row.get('file_id', ''),
+                    'file_name': row.get('file_name', row.get('title', 'Unknown')),
+                    'date': row.get('file_created_at', row.get('fetched_at', datetime.utcnow())),
+                    'folder_id': row.get('drive_folder_id', ''),
+                    'mime_type': row.get('mime_type', ''),
                     'clarity_score': row['overall_score'],
                     'issues': row.get('suggestions', [])
                 })
@@ -254,27 +280,33 @@ class ContentRepository:
             # Read existing data
             df_existing = pd.read_parquet(CONTENT_ITEMS_PATH)
 
-            # Check if already exists
-            if content_data['url'] in df_existing['url'].values:
-                logger.info(f"Content already exists: {content_data['url']}")
-                return False
+            # Check if already exists by file_id
+            file_id = content_data.get('file_id')
+            if file_id and 'file_id' in df_existing.columns:
+                if file_id in df_existing['file_id'].values:
+                    logger.info(f"File already exists: {file_id}")
+                    return False
 
-            if content_data['content_hash'] in df_existing['content_hash'].values:
+            # Check by content hash
+            if content_data.get('content_hash') in df_existing['content_hash'].values:
                 logger.info(f"Content with same hash already exists")
                 return False
 
             # Create new row
             new_row = {
-                'url': content_data['url'],
+                'file_id': content_data.get('file_id', ''),
                 'content_hash': content_data['content_hash'],
-                'source_id': content_data['source_id'],
-                'title': content_data['title'],
-                'content_text': content_data['content_text'],
-                'content_html': content_data.get('content_html', ''),
-                'published_at': content_data['published_at'],
+                'drive_folder_id': content_data.get('drive_folder_id', ''),
+                'drive_folder_name': content_data.get('drive_folder_name', ''),
+                'file_name': content_data.get('file_name', content_data.get('title', 'Unknown')),
+                'mime_type': content_data.get('mime_type', ''),
+                'file_size': content_data.get('file_size', 0),
+                'owner_email': content_data.get('owner_email', ''),
+                'file_created_at': content_data.get('file_created_at', datetime.utcnow()),
+                'file_modified_at': content_data.get('file_modified_at', datetime.utcnow()),
                 'fetched_at': datetime.utcnow(),
+                'content_text': content_data.get('content_text', ''),
                 'category': content_data.get('category', ''),
-                'tags': str(content_data.get('tags', [])),  # Convert to string for parquet
                 'is_processed': False,
                 'processing_error': None
             }
@@ -283,7 +315,7 @@ class ContentRepository:
             df_new = pd.concat([df_existing, pd.DataFrame([new_row])], ignore_index=True)
             df_new.to_parquet(CONTENT_ITEMS_PATH, index=False)
 
-            logger.info(f"Inserted content: {content_data['title']}")
+            logger.info(f"Inserted content: {new_row['file_name']}")
             return True
 
         except Exception as e:
@@ -291,6 +323,42 @@ class ContentRepository:
             import traceback
             traceback.print_exc()
             return False
+    
+    def get_files_by_folder(self, folder_id: str) -> List[Dict[str, Any]]:
+        """Get all files in a folder"""
+        try:
+            df_content = pd.read_parquet(CONTENT_ITEMS_PATH)
+            df_analyses = pd.read_parquet(CLARITY_ANALYSES_PATH)
+
+            # Filter by folder
+            folder_files = df_content[df_content['drive_folder_id'] == folder_id]
+
+            # Merge with analyses
+            df = folder_files.merge(
+                df_analyses[['content_hash', 'overall_score']],
+                on='content_hash',
+                how='left'
+            )
+
+            results = []
+            for _, row in df.iterrows():
+                results.append({
+                    'file_id': row.get('file_id', ''),
+                    'file_name': row.get('file_name', 'Unknown'),
+                    'mime_type': row.get('mime_type', ''),
+                    'file_size': row.get('file_size', 0),
+                    'owner_email': row.get('owner_email', ''),
+                    'file_created_at': row.get('file_created_at', None),
+                    'file_modified_at': row.get('file_modified_at', None),
+                    'clarity_score': row.get('overall_score', None),
+                    'is_processed': row.get('is_processed', False)
+                })
+
+            return results
+
+        except Exception as e:
+            logger.error(f"Error getting files by folder: {e}")
+            return []
 
     def insert_analysis(self, content_hash: str, analysis_data: Dict[str, Any]) -> bool:
         """Insert analysis results (append to parquet)"""

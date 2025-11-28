@@ -14,3 +14,13 @@ pyarrow>=15.0.0
 
 # Aclarador dependencies
 groq
+
+# Google Drive API dependencies
+google-auth
+google-auth-oauthlib
+google-auth-httplib2
+google-api-python-client
+
+# Document processing dependencies
+pypdf>=3.0.0
+python-docx>=1.1.0

@@ -38,9 +38,10 @@ def init_storage():
     # Create empty content_items parquet if doesn't exist
     if not CONTENT_ITEMS_PATH.exists():
         df = pd.DataFrame(columns=[
-            'url', 'content_hash', 'source_id', 'title', 'content_text',
-            'content_html', 'published_at', 'fetched_at', 'category',
-            'tags', 'is_processed', 'processing_error'
+            'file_id', 'content_hash', 'drive_folder_id', 'drive_folder_name',
+            'file_name', 'mime_type', 'file_size', 'owner_email',
+            'file_created_at', 'file_modified_at', 'fetched_at',
+            'content_text', 'category', 'is_processed', 'processing_error'
         ])
         df.to_parquet(CONTENT_ITEMS_PATH, index=False)
         print(f"✅ Created content_items.parquet")
@@ -66,26 +67,9 @@ def init_storage():
         df.to_parquet(FETCH_LOGS_PATH, index=False)
         print(f"✅ Created fetch_logs.parquet")
 
-    # Create sources config if doesn't exist
+    # Create sources config if doesn't exist (now for Google Drive folders)
     if not SOURCES_CONFIG_PATH.exists():
-        sources = [
-            {
-                'id': 1,
-                'source_type': 'RSS',
-                'source_name': 'Madrid City Council News Feed',
-                'source_url': 'https://diario.madrid.es/feed',
-                'is_active': True,
-                'fetch_frequency_hours': 6
-            },
-            {
-                'id': 2,
-                'source_type': 'API',
-                'source_name': 'Madrid Open Data Portal',
-                'source_url': 'https://datos.madrid.es/portal/site/egob',
-                'is_active': True,
-                'fetch_frequency_hours': 24
-            }
-        ]
+        sources = []
         with open(SOURCES_CONFIG_PATH, 'w', encoding='utf-8') as f:
             json.dump(sources, f, indent=2, ensure_ascii=False)
         print(f"✅ Created content_sources.json")
