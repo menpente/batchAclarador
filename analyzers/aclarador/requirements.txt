@@ -1,0 +1,4 @@
+Groq
+streamlit
+Pillow
+langsmith
